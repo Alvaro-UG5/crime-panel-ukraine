@@ -1,0 +1,34 @@
+# CRIME Panel — admin server
+
+The panel uses a small Node.js server for shared application storage and protected admin deletion. It has no third-party packages.
+
+## Start it on this PC
+
+1. Open PowerShell in this folder.
+2. Run `.\start-admin.ps1`.
+3. Enter an admin password with at least 12 characters when prompted.
+4. Open `http://127.0.0.1:4173` in a browser.
+5. Select the small **Вхід** icon and sign in with username `Alvaro` and the password you entered at startup.
+
+The server saves applications in `data/events.json`. Keep the PowerShell window open while using the site. Press Ctrl+C in that window to stop the server.
+
+The first admin sign-in imports saved applications from this browser into the server. Admin deletion is available only after sign-in. Other visitors can submit applications but cannot delete them.
+
+This setup listens on localhost, so it works on this PC. Sharing admin access over the internet needs a hosted server and HTTPS; do not expose the local server directly to the internet.
+
+## Publish on Railway
+
+The project includes `package.json` and `railway.json` for a Railway deploy.
+
+1. Put the contents of this `outputs` folder in a private GitHub repository. Do not upload `data/` or a `.env` file.
+2. In Railway, create a project from that GitHub repository.
+3. Add a volume to the service and mount it at `/data`.
+4. Add these service variables in Railway:
+   - `CRIME_ADMIN_USER` = `Alvaro`
+   - `CRIME_ADMIN_PASSWORD` = your unique password (at least 12 characters)
+   - `CRIME_DATA_DIR` = `/data`
+5. Generate a public domain for the service. Railway supplies HTTPS for the generated domain.
+
+Railway's free plan includes limited monthly usage and a small persistent volume; idle apps may sleep. Its Hobby plan is currently listed at $5/month, with resource usage billed against the subscription. See [Railway pricing](https://docs.railway.com/pricing) and [volume limits](https://docs.railway.com/volumes/reference).
+
+

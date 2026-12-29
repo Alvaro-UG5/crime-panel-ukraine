@@ -1,0 +1,207 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const dataDir = process.env.CRIME_DATA_DIR || path.join(root, 'data');
+const dataFile = path.join(dataDir, 'events.json');
+const host = process.env.CRIME_HOST || '0.0.0.0';
+const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
+const adminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
+const adminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
+const sessionDuration = 8 * 60 * 60 * 1000;
+const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби']);
+const sessions = new Map();
+
+if (!adminPassword || adminPassword.length < 12) {
+  console.error('Set CRIME_ADMIN_PASSWORD to a password of at least 12 characters before starting the server.');
+  process.exit(1);
+}
+
+const passwordSalt = crypto.randomBytes(16);
+const passwordHash = crypto.scryptSync(adminPassword, passwordSalt, 64);
+fs.mkdirSync(dataDir, { recursive: true });
+if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
+
+function readEvents() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeEvents(events) {
+  const temp = `${dataFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(events, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, dataFile);
+}
+
+function clean(value, max = 500) {
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function newId() {
+  return `CP-${Date.now().toString().slice(-7)}-${crypto.randomInt(100, 999)}`;
+}
+
+function normalizeNew(payload) {
+  if (!payload || typeof payload !== 'object' || !allowedTypes.has(payload.type)) throw new Error('Тип події некоректний.');
+  const details = payload.details && typeof payload.details === 'object' && !Array.isArray(payload.details) ? payload.details : {};
+  const type = payload.type;
+  const initiator = clean(details.initiator || details.organization, 100);
+  const date = clean(details.eventDate, 20);
+  const time = clean(details.eventTime, 10);
+  if (!initiator || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) throw new Error('Заповни організацію, дату й час події.');
+  if (type === 'Захоплення території') {
+    if (!clean(details.defender, 100) || !clean(details.territoryNumber, 20) || !clean(details.participants, 30) || !/^\d+\s*[хx×]\s*\d+$/.test(clean(details.participants, 30))) throw new Error('Для капту вкажи захисника, номер території та учасників у форматі 5х5.');
+    if (!/^\d+$/.test(clean(details.armorCount, 4)) || !clean(details.weapon, 120)) throw new Error('Для капту вкажи кількість бронежилетів і зброю.');
+  } else if (!clean(details.leader, 100) || !clean(details.alliedFaction, 100)) {
+    throw new Error('Заповни лідера та союзну фракцію.');
+  }
+  const savedDetails = {};
+  for (const [key, value] of Object.entries(details)) savedDetails[key] = clean(value, key === 'plan' ? 2000 : 200);
+  const place = type === 'Захоплення території'
+    ? `Територія №${clean(details.territoryNumber, 20)}`
+    : type === 'Саботаж дамби' ? 'Дамба'
+      : type === 'Перекриття поставок' ? 'Маршрут поставки' : 'Форт Занкудо';
+  return {
+    id: newId(), type, org: initiator, initiator,
+    defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
+    date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
+    place, territoryNumber: type === 'Захоплення території' ? clean(details.territoryNumber, 20) : '',
+    details: savedDetails, desc: clean(details.plan, 2000), submittedAt: new Date().toISOString()
+  };
+}
+
+function normalizeImported(event) {
+  if (!event || typeof event !== 'object' || !allowedTypes.has(event.type)) return null;
+  const details = event.details && typeof event.details === 'object' && !Array.isArray(event.details) ? event.details : {};
+  const id = clean(event.id, 50) || newId();
+  const org = clean(event.initiator || event.org || details.initiator || details.organization, 100);
+  const savedDetails = {};
+  for (const [key, value] of Object.entries(details)) savedDetails[clean(key, 50)] = clean(value, key === 'plan' ? 2000 : 200);
+  return {
+    id, type: event.type, org, initiator: org,
+    defender: clean(event.defender || details.defender, 100),
+    date: clean(event.date || details.eventDate, 20), time: clean(event.time || details.eventTime, 10),
+    people: clean(event.people || details.participants, 30), place: clean(event.place, 100),
+    territoryNumber: clean(event.territoryNumber || details.territoryNumber, 20),
+    details: savedDetails, desc: clean(event.desc || details.plan, 2000),
+    submittedAt: clean(event.submittedAt, 40) || new Date().toISOString()
+  };
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store', ...extraHeaders });
+  res.end(body);
+}
+
+function parseCookies(header = '') {
+  return Object.fromEntries(header.split(';').map(part => part.trim()).filter(Boolean).map(part => {
+    const index = part.indexOf('=');
+    return index < 0 ? [part, ''] : [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
+  }));
+}
+
+function getAdmin(req) {
+  const token = parseCookies(req.headers.cookie).crime_admin;
+  const expires = sessions.get(token);
+  if (!token || !expires || expires < Date.now()) {
+    if (token) sessions.delete(token);
+    return false;
+  }
+  sessions.set(token, Date.now() + sessionDuration);
+  return true;
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  return !origin || new URL(origin).host === req.headers.host;
+}
+
+async function readBody(req) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 1024 * 1024) throw new Error('Запит завеликий.');
+  }
+  return body ? JSON.parse(body) : {};
+}
+
+function mime(file) {
+  if (file.endsWith('.html')) return 'text/html; charset=utf-8';
+  if (file.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (file.endsWith('.js') || file.endsWith('.mjs')) return 'text/javascript; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
+    if (url.pathname.startsWith('/api/')) {
+      if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
+      if (req.method === 'POST' && url.pathname === '/api/events') {
+        const event = normalizeNew(await readBody(req));
+        const events = readEvents();
+        events.unshift(event);
+        writeEvents(events);
+        return sendJson(res, 201, event);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/session') return sendJson(res, 200, { authenticated: getAdmin(req), username: adminUser });
+      if (req.method === 'POST' && url.pathname === '/api/admin/login') {
+        const body = await readBody(req);
+        const given = crypto.scryptSync(String(body.password || ''), passwordSalt, 64);
+        if (String(body.username || '') !== adminUser || !crypto.timingSafeEqual(given, passwordHash)) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
+        const token = crypto.randomBytes(32).toString('hex');
+        sessions.set(token, Date.now() + sessionDuration);
+        const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+        return sendJson(res, 200, { authenticated: true, username: adminUser }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
+        const token = parseCookies(req.headers.cookie).crime_admin;
+        if (token) sessions.delete(token);
+        return sendJson(res, 200, { authenticated: false }, { 'set-cookie': 'crime_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+      }
+      if (!getAdmin(req)) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      if (req.method === 'POST' && url.pathname === '/api/admin/import') {
+        const body = await readBody(req);
+        const events = readEvents();
+        const known = new Set(events.map(event => event.id));
+        let imported = 0;
+        for (const item of (Array.isArray(body.events) ? body.events : []).slice(0, 1000)) {
+          const normalized = normalizeImported(item);
+          if (normalized && !known.has(normalized.id)) { events.push(normalized); known.add(normalized.id); imported++; }
+        }
+        writeEvents(events);
+        return sendJson(res, 200, { events, imported });
+      }
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/events/')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/events/'.length));
+        const events = readEvents();
+        const next = events.filter(event => event.id !== id);
+        if (next.length === events.length) return sendJson(res, 404, { error: 'Заявку не знайдено.' });
+        writeEvents(next);
+        return sendJson(res, 200, { events: next });
+      }
+      return sendJson(res, 404, { error: 'API endpoint not found.' });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Method not allowed.' });
+    const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    const file = path.resolve(root, `.${requested}`);
+    if (!file.startsWith(`${root}${path.sep}`) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return sendJson(res, 404, { error: 'Not found.' });
+    const content = fs.readFileSync(file);
+    res.writeHead(200, { 'content-type': mime(file), 'content-length': content.length, 'cache-control': file.endsWith('index.html') ? 'no-store' : 'public, max-age=3600' });
+    res.end(req.method === 'HEAD' ? undefined : content);
+  } catch (error) {
+    sendJson(res, 400, { error: error instanceof SyntaxError ? 'Некоректні дані запиту.' : clean(error.message, 300) });
+  }
+});
+
+server.listen(port, host, () => console.log(`CRIME Panel server: http://${host}:${port} (admin: ${adminUser})`));
+
