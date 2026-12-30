@@ -113,7 +113,7 @@ function normalizeNew(payload) {
     defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
     date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
     place, territoryNumber: type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто' ? clean(details.territoryNumber, 20) : '',
-    details: savedDetails, desc: clean(details.plan, 2000), status: type === 'Заявки на відкат територій Гетто' ? 'pending' : '', submittedAt: new Date().toISOString()
+    details: savedDetails, desc: clean(details.plan, 2000), status: type === 'Заявки на відкат територій Гетто' ? 'pending' : '', transferred: false, submittedAt: new Date().toISOString()
   };
 }
 
@@ -132,6 +132,7 @@ function normalizeImported(event) {
     territoryNumber: clean(event.territoryNumber || details.territoryNumber, 20),
     details: savedDetails, desc: clean(event.desc || details.plan, 2000),
     status: event.type === 'Заявки на відкат територій Гетто' && ['pending', 'approved', 'rejected'].includes(event.status) ? event.status : event.type === 'Заявки на відкат територій Гетто' ? 'pending' : '',
+    transferred: event.type === 'Заявки на відкат територій Гетто' && event.transferred === true,
     submittedAt: clean(event.submittedAt, 40) || new Date().toISOString()
   };
 }
@@ -235,6 +236,17 @@ const server = http.createServer(async (req, res) => {
         const event = events.find(item => item.id === id);
         if (!event || event.type !== 'Заявки на відкат територій Гетто') return sendJson(res, 404, { error: 'Заявку на відкат не знайдено.' });
         event.status = status;
+        writeEvents(events);
+        return sendJson(res, 200, event);
+      }
+      if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/events/'.length, -'/transfer'.length));
+        const body = await readBody(req);
+        const events = readEvents();
+        const event = events.find(item => item.id === id);
+        if (!event || event.type !== 'Заявки на відкат територій Гетто') return sendJson(res, 404, { error: 'Заявку на відкат не знайдено.' });
+        if (body.transferred === true && event.status !== 'approved') return sendJson(res, 400, { error: 'Спочатку схвали заявку.' });
+        event.transferred = body.transferred === true;
         writeEvents(events);
         return sendJson(res, 200, event);
       }
