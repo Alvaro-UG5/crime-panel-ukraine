@@ -113,7 +113,7 @@ function normalizeNew(payload) {
     defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
     date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
     place, territoryNumber: type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто' ? clean(details.territoryNumber, 20) : '',
-    details: savedDetails, desc: clean(details.plan, 2000), status: type === 'Заявки на відкат територій Гетто' ? 'pending' : '', transferred: false, submittedAt: new Date().toISOString()
+    details: savedDetails, desc: clean(details.plan, 2000), status: type === 'Заявки на відкат територій Гетто' ? 'pending' : '', reviewNote: '', transferred: false, submittedAt: new Date().toISOString()
   };
 }
 
@@ -132,6 +132,7 @@ function normalizeImported(event) {
     territoryNumber: clean(event.territoryNumber || details.territoryNumber, 20),
     details: savedDetails, desc: clean(event.desc || details.plan, 2000),
     status: event.type === 'Заявки на відкат територій Гетто' && ['pending', 'approved', 'rejected'].includes(event.status) ? event.status : event.type === 'Заявки на відкат територій Гетто' ? 'pending' : '',
+    reviewNote: event.type === 'Заявки на відкат територій Гетто' ? clean(event.reviewNote, 500) : '',
     transferred: event.type === 'Заявки на відкат територій Гетто' && event.transferred === true,
     submittedAt: clean(event.submittedAt, 40) || new Date().toISOString()
   };
@@ -230,12 +231,15 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/status')) {
         const id = decodeURIComponent(url.pathname.slice('/api/events/'.length, -'/status'.length));
-        const { status } = await readBody(req);
+        const body = await readBody(req);
+        const { status } = body;
         if (!['pending', 'approved', 'rejected'].includes(status)) return sendJson(res, 400, { error: 'Некоректний статус заявки.' });
+        if (status === 'rejected' && !clean(body.reviewNote, 500)) return sendJson(res, 400, { error: 'Для відмови вкажи причину.' });
         const events = readEvents();
         const event = events.find(item => item.id === id);
         if (!event || event.type !== 'Заявки на відкат територій Гетто') return sendJson(res, 404, { error: 'Заявку на відкат не знайдено.' });
         event.status = status;
+        event.reviewNote = status === 'rejected' ? clean(body.reviewNote, 500) : '';
         writeEvents(events);
         return sendJson(res, 200, event);
       }
