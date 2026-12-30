@@ -26,10 +26,12 @@ The project includes `package.json` and `railway.json` for a Railway deploy.
 4. Add these service variables in Railway:
    - `CRIME_ADMIN_USER` = `Alvaro`
    - `CRIME_ADMIN_PASSWORD` = your unique password (at least 12 characters)
+   - Optional: `CRIME_ADMIN_USERS` = a JSON array of admin accounts, each with `username`, `password` (at least 12 characters), and `role` (`chief` or `curator`). Example: `[{"username":"Alvaro","password":"your-first-password-12-chars-min","role":"chief"},{"username":"Curator1","password":"your-second-password-12-chars-min","role":"curator"}]`. If set, this variable replaces the single `CRIME_ADMIN_USER` / `CRIME_ADMIN_PASSWORD` login. The chief can manage settings, leaders, the admin roster, delete requests, and mark territory transfers. Curators can review rollback requests and set approved or rejected status with a reason.
    - `CRIME_DATA_DIR` = `/data`
 5. Generate a public domain for the service. Railway supplies HTTPS for the generated domain.
 
 Railway's free plan includes limited monthly usage and a small persistent volume; idle apps may sleep. Its Hobby plan is currently listed at $5/month, with resource usage billed against the subscription. See [Railway pricing](https://docs.railway.com/pricing) and [volume limits](https://docs.railway.com/volumes/reference).
+
 
 
 

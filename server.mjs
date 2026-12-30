@@ -11,8 +11,21 @@ const settingsFile = path.join(dataDir, 'settings.json');
 const notificationsFile = path.join(dataDir, 'notifications.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
-const adminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
-const adminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
+const legacyAdminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
+const legacyAdminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
+let adminCredentials = [];
+if (process.env.CRIME_ADMIN_USERS) {
+  try {
+    const parsed = JSON.parse(process.env.CRIME_ADMIN_USERS);
+    if (!Array.isArray(parsed)) throw new Error('CRIME_ADMIN_USERS must be a JSON array.');
+    adminCredentials = parsed.map(item => { const username = String(item.username || '').trim(); return { username, password: String(item.password || ''), role: item.role || (username === legacyAdminUser ? 'chief' : 'curator') }; });
+  } catch (error) {
+    console.error(`Invalid CRIME_ADMIN_USERS: ${error.message}`);
+    process.exit(1);
+  }
+} else {
+  adminCredentials = [{ username: legacyAdminUser, password: legacyAdminPassword, role: 'chief' }];
+}
 const sessionDuration = 8 * 60 * 60 * 1000;
 const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
 const staffSlots = [
@@ -27,13 +40,16 @@ const defaultSettings = {
 };
 const sessions = new Map();
 
-if (!adminPassword || adminPassword.length < 12) {
-  console.error('Set CRIME_ADMIN_PASSWORD to a password of at least 12 characters before starting the server.');
+const normalizedAdminNames = adminCredentials.map(item => item.username.toLowerCase());
+if (!adminCredentials.length || adminCredentials.some(item => !item.username || item.password.length < 12 || !['chief', 'curator'].includes(item.role)) || new Set(normalizedAdminNames).size !== normalizedAdminNames.length) {
+  console.error('Configure one or more unique admin usernames and passwords of at least 12 characters.');
   process.exit(1);
 }
-
-const passwordSalt = crypto.randomBytes(16);
-const passwordHash = crypto.scryptSync(adminPassword, passwordSalt, 64);
+const adminAccounts = adminCredentials.map(item => {
+  const salt = crypto.randomBytes(16);
+  return { username: item.username, role: item.role, salt, passwordHash: crypto.scryptSync(item.password, salt, 64) };
+});
+adminCredentials = []; 
 fs.mkdirSync(dataDir, { recursive: true });
 if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
 if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify({ ...defaultSettings, leaders: [] }, null, 2)}\n`, 'utf8');
@@ -180,15 +196,19 @@ function parseCookies(header = '') {
   }));
 }
 
-function getAdmin(req) {
+function getAdminSession(req) {
   const token = parseCookies(req.headers.cookie).crime_admin;
-  const expires = sessions.get(token);
-  if (!token || !expires || expires < Date.now()) {
+  const session = sessions.get(token);
+  if (!token || !session || session.expiresAt < Date.now()) {
     if (token) sessions.delete(token);
-    return false;
+    return null;
   }
-  sessions.set(token, Date.now() + sessionDuration);
-  return true;
+  session.expiresAt = Date.now() + sessionDuration;
+  return session;
+}
+
+function getAdmin(req) {
+  return Boolean(getAdminSession(req));
 }
 
 function sameOrigin(req) {
@@ -231,22 +251,27 @@ const server = http.createServer(async (req, res) => {
         writeEvents(events);
         return sendJson(res, 201, event);
       }
-      if (req.method === 'GET' && url.pathname === '/api/admin/session') return sendJson(res, 200, { authenticated: getAdmin(req), username: adminUser });
+      if (req.method === 'GET' && url.pathname === '/api/admin/session') { const session = getAdminSession(req); return sendJson(res, 200, { authenticated: Boolean(session), username: session?.username || '', role: session?.role || '' }); }
       if (req.method === 'POST' && url.pathname === '/api/admin/login') {
         const body = await readBody(req);
-        const given = crypto.scryptSync(String(body.password || ''), passwordSalt, 64);
-        if (String(body.username || '') !== adminUser || !crypto.timingSafeEqual(given, passwordHash)) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
+        const account = adminAccounts.find(item => item.username === String(body.username || ''));
+        if (!account) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
+        const given = crypto.scryptSync(String(body.password || ''), account.salt, 64);
+        if (!crypto.timingSafeEqual(given, account.passwordHash)) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
         const token = crypto.randomBytes(32).toString('hex');
-        sessions.set(token, Date.now() + sessionDuration);
+        sessions.set(token, { expiresAt: Date.now() + sessionDuration, username: account.username, role: account.role });
         const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-        return sendJson(res, 200, { authenticated: true, username: adminUser }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
+        return sendJson(res, 200, { authenticated: true, username: account.username, role: account.role }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
         const token = parseCookies(req.headers.cookie).crime_admin;
         if (token) sessions.delete(token);
         return sendJson(res, 200, { authenticated: false }, { 'set-cookie': 'crime_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
       }
-      if (!getAdmin(req)) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      const adminSession = getAdminSession(req);
+      if (!adminSession) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      const chiefOnly = (req.method === 'POST' && url.pathname === '/api/admin/import') || (req.method === 'PUT' && url.pathname === '/api/admin/settings') || (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) || (req.method === 'DELETE' && url.pathname.startsWith('/api/events/'));
+      if (chiefOnly && adminSession.role !== 'chief') return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
       if (req.method === 'POST' && url.pathname === '/api/admin/import') {
         const body = await readBody(req);
         const events = readEvents();
@@ -312,5 +337,5 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(port, host, () => console.log(`CRIME Panel server: http://${host}:${port} (admin: ${adminUser})`));
+server.listen(port, host, () => console.log(`CRIME Panel server: http://${host}:${port} (${adminAccounts.length} admin account(s))`));
 
