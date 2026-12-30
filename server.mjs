@@ -57,8 +57,12 @@ function normalizeNew(payload) {
   const time = clean(details.eventTime, 10);
   if (!initiator || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) throw new Error('Заповни організацію, дату й час події.');
   if (type === 'Захоплення території') {
-    if (!clean(details.defender, 100) || !clean(details.territoryNumber, 20) || !clean(details.participants, 30) || !/^\d+\s*[хx×]\s*\d+$/.test(clean(details.participants, 30))) throw new Error('Для капту вкажи захисника, номер території та учасників у форматі 5х5.');
-    if (!/^\d+$/.test(clean(details.armorCount, 4)) || !clean(details.weapon, 120)) throw new Error('Для капту вкажи кількість бронежилетів і зброю.');
+    const territoryNumber = Number(details.territoryNumber);
+    const armorCount = Number(details.armorCount);
+    const participants = clean(details.participants, 30);
+    const allowedWeapons = new Set(['Heavy Revolver', 'Carbine Rifle', 'Carbine Rifle MK 2', 'Special Carbine', 'Special Carbine MK 2']);
+    if (!clean(details.defender, 100) || !Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !/^(?:[1-9]|1\d|2\d|30)х(?:[1-9]|1\d|2\d|30)$/.test(participants)) throw new Error('Обери захисника, територію від 1 до 100 та кількість гравців у форматі NxN.');
+    if (!Number.isInteger(armorCount) || armorCount < 0 || armorCount > 10 || !allowedWeapons.has(clean(details.weapon, 120))) throw new Error('Обери кількість бронежилетів від 0 до 10 та зброю зі списку.');
   } else if (!clean(details.leader, 100) || !clean(details.alliedFaction, 100)) {
     throw new Error('Заповни лідера та союзну фракцію.');
   }
