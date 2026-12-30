@@ -253,7 +253,9 @@ const server = http.createServer(async (req, res) => {
       if (!session || !['chief', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду журналу увійди як ГК, куратор або лідер.' });
       const reports = readFundsReports();
       const withdrawals = reports.filter(item => item.kind === 'treasury-withdrawal');
-      return sendJson(res, 200, session.role === 'leader' ? withdrawals.filter(item => item.faction === session.faction) : withdrawals);
+      if (session.role === 'leader') return sendJson(res, 200, withdrawals.filter(item => item.faction === session.faction));
+      const selectedFaction = clean(url.searchParams.get('faction'), 80);
+      return sendJson(res, 200, selectedFaction ? withdrawals.filter(item => item.faction === selectedFaction) : withdrawals);
     }
     if (req.method === 'GET' && url.pathname === '/api/notifications') {
       const ownerId = clean(url.searchParams.get('ownerId'), 80);
