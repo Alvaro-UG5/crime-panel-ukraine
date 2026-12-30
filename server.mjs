@@ -8,6 +8,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.CRIME_DATA_DIR || path.join(root, 'data');
 const dataFile = path.join(dataDir, 'events.json');
 const settingsFile = path.join(dataDir, 'settings.json');
+const notificationsFile = path.join(dataDir, 'notifications.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const adminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
@@ -29,7 +30,8 @@ const passwordSalt = crypto.randomBytes(16);
 const passwordHash = crypto.scryptSync(adminPassword, passwordSalt, 64);
 fs.mkdirSync(dataDir, { recursive: true });
 if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
-if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify(defaultSettings, null, 2)}\n`, 'utf8');
+if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify({ ...defaultSettings, leaders: [] }, null, 2)}\n`, 'utf8');
+if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]\n', 'utf8');
 
 function readEvents() {
   try {
@@ -52,7 +54,8 @@ function readSettings() {
     const list = input => [...new Set((Array.isArray(input) ? input : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50);
     const factions = list(value.factions);
     const weapons = list(value.weapons);
-    return { factions: factions.length ? factions : defaultSettings.factions, weapons: weapons.length ? weapons : defaultSettings.weapons };
+    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), name: clean(item.name, 120), staticId: clean(item.staticId, 80), contact: clean(item.contact, 200) })).filter(item => item.faction && item.name);
+    return { factions: factions.length ? factions : defaultSettings.factions, weapons: weapons.length ? weapons : defaultSettings.weapons, leaders };
   } catch {
     return defaultSettings;
   }
@@ -61,11 +64,27 @@ function readSettings() {
 function writeSettings(value) {
   const settings = {
     factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
-    weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50)
+    weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
+    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), name: clean(item.name, 120), staticId: clean(item.staticId, 80), contact: clean(item.contact, 200) })).filter(item => item.faction && item.name)
   };
   if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
   return settings;
+}
+
+function readNotifications() {
+  try { const value = JSON.parse(fs.readFileSync(notificationsFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
+}
+function writeNotifications(items) {
+  const temp = notificationsFile + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(items.slice(-1000), null, 2) + '\n', 'utf8');
+  fs.renameSync(temp, notificationsFile);
+}
+function addStatusNotification(event) {
+  if (!event.ownerId) return;
+  const items = readNotifications();
+  items.push({ id: crypto.randomUUID(), ownerId: event.ownerId, eventId: event.id, type: event.type, status: event.status, reviewNote: event.reviewNote || '', createdAt: new Date().toISOString() });
+  writeNotifications(items);
 }
 
 function clean(value, max = 500) {
@@ -109,7 +128,7 @@ function normalizeNew(payload) {
     : type === 'Саботаж дамби' ? 'Дамба'
       : type === 'Перекриття поставок' ? 'Маршрут поставки' : 'Форт Занкудо';
   return {
-    id: newId(), type, org: initiator, initiator,
+    id: newId(), type, org: initiator, initiator, ownerId: /^[a-zA-Z0-9-]{8,80}$/.test(clean(payload.ownerId, 80)) ? clean(payload.ownerId, 80) : '',
     defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
     date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
     place, territoryNumber: type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто' ? clean(details.territoryNumber, 20) : '',
@@ -125,7 +144,7 @@ function normalizeImported(event) {
   const savedDetails = {};
   for (const [key, value] of Object.entries(details)) savedDetails[clean(key, 50)] = clean(value, key === 'plan' ? 2000 : 200);
   return {
-    id, type: event.type, org, initiator: org,
+    id, type: event.type, org, initiator: org, ownerId: /^[a-zA-Z0-9-]{8,80}$/.test(clean(event.ownerId, 80)) ? clean(event.ownerId, 80) : '',
     defender: clean(event.defender || details.defender, 100),
     date: clean(event.date || details.eventDate, 20), time: clean(event.time || details.eventTime, 10),
     people: clean(event.people || details.participants, 30), place: clean(event.place, 100),
@@ -188,6 +207,11 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
     if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
+    if (req.method === 'GET' && url.pathname === '/api/notifications') {
+      const ownerId = clean(url.searchParams.get('ownerId'), 80);
+      if (!/^[a-zA-Z0-9-]{8,80}$/.test(ownerId)) return sendJson(res, 200, []);
+      return sendJson(res, 200, readNotifications().filter(item => item.ownerId === ownerId).slice(-50).reverse());
+    }
     if (url.pathname.startsWith('/api/')) {
       if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
       if (req.method === 'POST' && url.pathname === '/api/events') {
@@ -238,9 +262,11 @@ const server = http.createServer(async (req, res) => {
         const events = readEvents();
         const event = events.find(item => item.id === id);
         if (!event || event.type !== 'Заявки на відкат територій Гетто') return sendJson(res, 404, { error: 'Заявку на відкат не знайдено.' });
+        const previousStatus = event.status || 'pending';
         event.status = status;
         event.reviewNote = status === 'rejected' ? clean(body.reviewNote, 500) : '';
         writeEvents(events);
+        if (previousStatus !== status) addStatusNotification(event);
         return sendJson(res, 200, event);
       }
       if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) {

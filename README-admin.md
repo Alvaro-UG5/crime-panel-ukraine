@@ -12,7 +12,7 @@ The panel uses a small Node.js server for shared application storage and protect
 
 The server saves applications in `data/events.json`. Keep the PowerShell window open while using the site. Press Ctrl+C in that window to stop the server.
 
-The first admin sign-in imports saved applications from this browser into the server. Admin deletion is available only after sign-in. Other visitors can submit applications but cannot delete them. In the **Налаштування** menu, the signed-in admin can edit the shared faction and weapon lists; those settings are saved alongside applications in the server data directory.
+The first admin sign-in imports saved applications from this browser into the server. Admin deletion is available only after sign-in. Other visitors can submit applications but cannot delete them. In the **Налаштування** menu, the signed-in admin can edit shared faction and weapon lists and publish leader details using one line per organization in the format `Faction | Nickname | Static ID | Discord / contact`. These settings are saved alongside applications in the server data directory. Status changes to rollback requests create in-panel notifications for the browser that submitted each request. Notifications and leader information are stored in the server data directory.
 
 This setup listens on localhost, so it works on this PC. Sharing admin access over the internet needs a hosted server and HTTPS; do not expose the local server directly to the internet.
 
@@ -30,5 +30,6 @@ The project includes `package.json` and `railway.json` for a Railway deploy.
 5. Generate a public domain for the service. Railway supplies HTTPS for the generated domain.
 
 Railway's free plan includes limited monthly usage and a small persistent volume; idle apps may sleep. Its Hobby plan is currently listed at $5/month, with resource usage billed against the subscription. See [Railway pricing](https://docs.railway.com/pricing) and [volume limits](https://docs.railway.com/volumes/reference).
+
 
 
