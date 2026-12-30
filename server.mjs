@@ -7,12 +7,17 @@ import { fileURLToPath } from 'node:url';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.CRIME_DATA_DIR || path.join(root, 'data');
 const dataFile = path.join(dataDir, 'events.json');
+const settingsFile = path.join(dataDir, 'settings.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const adminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
 const adminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
 const sessionDuration = 8 * 60 * 60 * 1000;
 const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
+const defaultSettings = {
+  factions: ['The Families', 'The Ballas Gang', 'Northside Vagos', 'Marabunta Grande', 'The Bloods Gang', 'MG-13'],
+  weapons: ['Heavy Revolver', 'Carbine Rifle', 'Carbine Rifle MK 2', 'Special Carbine', 'Special Carbine MK 2']
+};
 const sessions = new Map();
 
 if (!adminPassword || adminPassword.length < 12) {
@@ -24,6 +29,7 @@ const passwordSalt = crypto.randomBytes(16);
 const passwordHash = crypto.scryptSync(adminPassword, passwordSalt, 64);
 fs.mkdirSync(dataDir, { recursive: true });
 if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
+if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify(defaultSettings, null, 2)}\n`, 'utf8');
 
 function readEvents() {
   try {
@@ -38,6 +44,28 @@ function writeEvents(events) {
   const temp = `${dataFile}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(events, null, 2)}\n`, 'utf8');
   fs.renameSync(temp, dataFile);
+}
+
+function readSettings() {
+  try {
+    const value = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    const list = input => [...new Set((Array.isArray(input) ? input : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50);
+    const factions = list(value.factions);
+    const weapons = list(value.weapons);
+    return { factions: factions.length ? factions : defaultSettings.factions, weapons: weapons.length ? weapons : defaultSettings.weapons };
+  } catch {
+    return defaultSettings;
+  }
+}
+
+function writeSettings(value) {
+  const settings = {
+    factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
+    weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50)
+  };
+  if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
+  fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  return settings;
 }
 
 function clean(value, max = 500) {
@@ -56,20 +84,23 @@ function normalizeNew(payload) {
   const date = clean(details.eventDate, 20);
   const time = clean(details.eventTime, 10);
   if (!initiator || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) throw new Error('Заповни організацію, дату й час події.');
+  const settings = readSettings();
   if (type === 'Захоплення території') {
     const territoryNumber = Number(details.territoryNumber);
     const armorCount = Number(details.armorCount);
     const participants = clean(details.participants, 30);
     const allowedWeapons = new Set(['Heavy Revolver', 'Carbine Rifle', 'Carbine Rifle MK 2', 'Special Carbine', 'Special Carbine MK 2']);
-    if (!clean(details.defender, 100) || !Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !/^(?:[1-9]|1\d|2\d|30)х(?:[1-9]|1\d|2\d|30)$/.test(participants)) throw new Error('Обери захисника, територію від 1 до 100 та кількість гравців у форматі NxN.');
-    if (!Number.isInteger(armorCount) || armorCount < 0 || armorCount > 10 || !allowedWeapons.has(clean(details.weapon, 120))) throw new Error('Обери кількість бронежилетів від 0 до 10 та зброю зі списку.');
+    if (!settings.factions.includes(initiator) || !settings.factions.includes(clean(details.defender, 100)) || !Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !/^(?:[1-9]|1\d|2\d|30)х(?:[1-9]|1\d|2\d|30)$/.test(participants)) throw new Error('Обери ініціатора, захисника, територію та кількість гравців зі списків.');
+    if (!Number.isInteger(armorCount) || armorCount < 0 || armorCount > 10 || !settings.weapons.includes(clean(details.weapon, 120))) throw new Error('Обери кількість бронежилетів від 0 до 10 та зброю зі списку.');
   } else if (type === 'Заявки на відкат територій Гетто') {
     const territoryNumber = Number(details.territoryNumber);
-    if (!Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !clean(details.contact, 120) || !clean(details.fromFaction, 100) || !clean(details.toFaction, 100) || !clean(details.reason, 2000)) {
+    if (!Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !clean(details.contact, 120) || !settings.factions.includes(clean(details.fromFaction, 100)) || !settings.factions.includes(clean(details.toFaction, 100)) || !clean(details.reason, 2000)) {
       throw new Error('Заповни нікнейм, фракції, номер території та причину передачі.');
     }
   } else if (!clean(details.leader, 100) || !clean(details.alliedFaction, 100)) {
     throw new Error('Заповни лідера та союзну фракцію.');
+  } else if (!settings.factions.includes(initiator) || (details.alliedFaction !== 'Без союзників' && !settings.factions.includes(clean(details.alliedFaction, 100)))) {
+    throw new Error('Обери фракції зі списку налаштувань.');
   }
   const savedDetails = {};
   for (const [key, value] of Object.entries(details)) savedDetails[key] = clean(value, key === 'plan' ? 2000 : 200);
@@ -153,6 +184,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
+    if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
     if (url.pathname.startsWith('/api/')) {
       if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
       if (req.method === 'POST' && url.pathname === '/api/events') {
@@ -189,6 +221,10 @@ const server = http.createServer(async (req, res) => {
         }
         writeEvents(events);
         return sendJson(res, 200, { events, imported });
+      }
+      if (req.method === 'PUT' && url.pathname === '/api/admin/settings') {
+        const settings = writeSettings(await readBody(req));
+        return sendJson(res, 200, settings);
       }
       if (req.method === 'DELETE' && url.pathname.startsWith('/api/events/')) {
         const id = decodeURIComponent(url.pathname.slice('/api/events/'.length));

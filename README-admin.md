@@ -12,7 +12,7 @@ The panel uses a small Node.js server for shared application storage and protect
 
 The server saves applications in `data/events.json`. Keep the PowerShell window open while using the site. Press Ctrl+C in that window to stop the server.
 
-The first admin sign-in imports saved applications from this browser into the server. Admin deletion is available only after sign-in. Other visitors can submit applications but cannot delete them.
+The first admin sign-in imports saved applications from this browser into the server. Admin deletion is available only after sign-in. Other visitors can submit applications but cannot delete them. In the **Налаштування** menu, the signed-in admin can edit the shared faction and weapon lists; those settings are saved alongside applications in the server data directory.
 
 This setup listens on localhost, so it works on this PC. Sharing admin access over the internet needs a hosted server and HTTPS; do not expose the local server directly to the internet.
 
