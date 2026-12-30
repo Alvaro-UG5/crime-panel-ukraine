@@ -12,7 +12,7 @@ const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const adminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
 const adminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
 const sessionDuration = 8 * 60 * 60 * 1000;
-const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби']);
+const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
 const sessions = new Map();
 
 if (!adminPassword || adminPassword.length < 12) {
@@ -52,7 +52,7 @@ function normalizeNew(payload) {
   if (!payload || typeof payload !== 'object' || !allowedTypes.has(payload.type)) throw new Error('Тип події некоректний.');
   const details = payload.details && typeof payload.details === 'object' && !Array.isArray(payload.details) ? payload.details : {};
   const type = payload.type;
-  const initiator = clean(details.initiator || details.organization, 100);
+  const initiator = clean(details.fromFaction || details.initiator || details.organization, 100);
   const date = clean(details.eventDate, 20);
   const time = clean(details.eventTime, 10);
   if (!initiator || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) throw new Error('Заповни організацію, дату й час події.');
@@ -63,12 +63,17 @@ function normalizeNew(payload) {
     const allowedWeapons = new Set(['Heavy Revolver', 'Carbine Rifle', 'Carbine Rifle MK 2', 'Special Carbine', 'Special Carbine MK 2']);
     if (!clean(details.defender, 100) || !Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !/^(?:[1-9]|1\d|2\d|30)х(?:[1-9]|1\d|2\d|30)$/.test(participants)) throw new Error('Обери захисника, територію від 1 до 100 та кількість гравців у форматі NxN.');
     if (!Number.isInteger(armorCount) || armorCount < 0 || armorCount > 10 || !allowedWeapons.has(clean(details.weapon, 120))) throw new Error('Обери кількість бронежилетів від 0 до 10 та зброю зі списку.');
+  } else if (type === 'Заявки на відкат територій Гетто') {
+    const territoryNumber = Number(details.territoryNumber);
+    if (!Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !clean(details.contact, 120) || !clean(details.fromFaction, 100) || !clean(details.toFaction, 100) || !clean(details.reason, 2000)) {
+      throw new Error('Заповни нікнейм, фракції, номер території та причину передачі.');
+    }
   } else if (!clean(details.leader, 100) || !clean(details.alliedFaction, 100)) {
     throw new Error('Заповни лідера та союзну фракцію.');
   }
   const savedDetails = {};
   for (const [key, value] of Object.entries(details)) savedDetails[key] = clean(value, key === 'plan' ? 2000 : 200);
-  const place = type === 'Захоплення території'
+  const place = type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто'
     ? `Територія №${clean(details.territoryNumber, 20)}`
     : type === 'Саботаж дамби' ? 'Дамба'
       : type === 'Перекриття поставок' ? 'Маршрут поставки' : 'Форт Занкудо';
@@ -76,7 +81,7 @@ function normalizeNew(payload) {
     id: newId(), type, org: initiator, initiator,
     defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
     date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
-    place, territoryNumber: type === 'Захоплення території' ? clean(details.territoryNumber, 20) : '',
+    place, territoryNumber: type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто' ? clean(details.territoryNumber, 20) : '',
     details: savedDetails, desc: clean(details.plan, 2000), submittedAt: new Date().toISOString()
   };
 }
