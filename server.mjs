@@ -16,7 +16,7 @@ const adminPassword = process.env.CRIME_ADMIN_PASSWORD || '';
 const sessionDuration = 8 * 60 * 60 * 1000;
 const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
 const defaultSettings = {
-  factions: ['The Families', 'The Ballas Gang', 'Northside Vagos', 'Marabunta Grande', 'The Bloods Gang', 'MG-13'],
+  factions: ['The Families', 'The Ballas Gang', 'Northside Vagos', 'Marabunta Grande', 'The Bloods Gang'],
   weapons: ['Heavy Revolver', 'Carbine Rifle', 'Carbine Rifle MK 2', 'Special Carbine', 'Special Carbine MK 2']
 };
 const sessions = new Map();
@@ -52,9 +52,9 @@ function readSettings() {
   try {
     const value = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
     const list = input => [...new Set((Array.isArray(input) ? input : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50);
-    const factions = list(value.factions);
+    const factions = list(value.factions).filter(name => name !== 'MG-13');
     const weapons = list(value.weapons);
-    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction);
+    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction && item.faction !== 'MG-13');
     return { factions: factions.length ? factions : defaultSettings.factions, weapons: weapons.length ? weapons : defaultSettings.weapons, leaders };
   } catch {
     return defaultSettings;
@@ -63,9 +63,9 @@ function readSettings() {
 
 function writeSettings(value) {
   const settings = {
-    factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
+    factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(item => item && item !== 'MG-13'))].slice(0, 50),
     weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
-    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction)
+    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction && item.faction !== 'MG-13')
   };
   if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
