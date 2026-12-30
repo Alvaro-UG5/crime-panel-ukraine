@@ -113,7 +113,7 @@ function normalizeNew(payload) {
     defender: type === 'Захоплення території' ? clean(details.defender, 100) : '',
     date, time, people: type === 'Захоплення території' ? clean(details.participants, 30) : '',
     place, territoryNumber: type === 'Захоплення території' || type === 'Заявки на відкат територій Гетто' ? clean(details.territoryNumber, 20) : '',
-    details: savedDetails, desc: clean(details.plan, 2000), submittedAt: new Date().toISOString()
+    details: savedDetails, desc: clean(details.plan, 2000), status: type === 'Заявки на відкат територій Гетто' ? 'pending' : '', submittedAt: new Date().toISOString()
   };
 }
 
@@ -131,6 +131,7 @@ function normalizeImported(event) {
     people: clean(event.people || details.participants, 30), place: clean(event.place, 100),
     territoryNumber: clean(event.territoryNumber || details.territoryNumber, 20),
     details: savedDetails, desc: clean(event.desc || details.plan, 2000),
+    status: event.type === 'Заявки на відкат територій Гетто' && ['pending', 'approved', 'rejected'].includes(event.status) ? event.status : event.type === 'Заявки на відкат територій Гетто' ? 'pending' : '',
     submittedAt: clean(event.submittedAt, 40) || new Date().toISOString()
   };
 }
@@ -225,6 +226,17 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PUT' && url.pathname === '/api/admin/settings') {
         const settings = writeSettings(await readBody(req));
         return sendJson(res, 200, settings);
+      }
+      if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/status')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/events/'.length, -'/status'.length));
+        const { status } = await readBody(req);
+        if (!['pending', 'approved', 'rejected'].includes(status)) return sendJson(res, 400, { error: 'Некоректний статус заявки.' });
+        const events = readEvents();
+        const event = events.find(item => item.id === id);
+        if (!event || event.type !== 'Заявки на відкат територій Гетто') return sendJson(res, 404, { error: 'Заявку на відкат не знайдено.' });
+        event.status = status;
+        writeEvents(events);
+        return sendJson(res, 200, event);
       }
       if (req.method === 'DELETE' && url.pathname.startsWith('/api/events/')) {
         const id = decodeURIComponent(url.pathname.slice('/api/events/'.length));
