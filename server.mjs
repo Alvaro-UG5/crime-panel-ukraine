@@ -250,9 +250,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
     if (req.method === 'GET' && url.pathname === '/api/funds-reports') {
       const session = getAdminSession(req);
-      if (!session || !['chief', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду звітів увійди як лідер або адміністратор.' });
+      if (!session || !['chief', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду журналу увійди як ГК, куратор або лідер.' });
       const reports = readFundsReports();
-      return sendJson(res, 200, session.role === 'chief' ? reports : reports.filter(item => item.faction === session.faction));
+      const withdrawals = reports.filter(item => item.kind === 'treasury-withdrawal');
+      return sendJson(res, 200, session.role === 'leader' ? withdrawals.filter(item => item.faction === session.faction) : withdrawals);
     }
     if (req.method === 'GET' && url.pathname === '/api/notifications') {
       const ownerId = clean(url.searchParams.get('ownerId'), 80);
@@ -290,12 +291,10 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && url.pathname === '/api/funds-reports') {
         if (adminSession.role !== 'leader' || !adminSession.faction) return sendJson(res, 403, { error: 'Звіт може подати лише лідер із призначеною фракцією.' });
         const body = await readBody(req);
-        const periodStart = clean(body.periodStart, 10), periodEnd = clean(body.periodEnd, 10);
-        const openingBalance = Number(body.openingBalance), income = Number(body.income), expenses = Number(body.expenses);
-        const closingBalance = openingBalance + income - expenses;
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(periodStart) || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd) || periodEnd < periodStart || [openingBalance, income, expenses].some(value => !Number.isFinite(value) || value < 0)) return sendJson(res, 400, { error: 'Перевір період і суми звіту.' });
+        const nickname = clean(body.nickname, 120), staticId = clean(body.staticId, 40), reason = clean(body.reason, 2000), date = clean(body.date, 10), amount = Number(body.amount);
+        if (!nickname || !staticId || !reason || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(amount) || amount <= 0) return sendJson(res, 400, { error: 'Заповни нікнейм, Static ID, суму, причину та дату.' });
         const reports = readFundsReports();
-        const report = { id: `FR-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 999)}`, faction: adminSession.faction, submittedBy: adminSession.username, periodStart, periodEnd, openingBalance, income, expenses, closingBalance, notes: clean(body.notes, 2000), submittedAt: new Date().toISOString() };
+        const report = { id: `FR-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 999)}`, kind: 'treasury-withdrawal', faction: adminSession.faction, submittedBy: adminSession.username, nickname, staticId, amount, reason, date, submittedAt: new Date().toISOString() };
         reports.unshift(report);
         writeFundsReports(reports);
         return sendJson(res, 201, report);
