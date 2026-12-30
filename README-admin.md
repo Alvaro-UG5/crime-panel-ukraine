@@ -27,7 +27,7 @@ Add leader logins in the `CRIME_ADMIN_USERS` environment variable as objects wit
 ]
 ```
 
-When `CRIME_ADMIN_USERS` is set, it replaces the single-account `CRIME_ADMIN_USER` and `CRIME_ADMIN_PASSWORD` login, so keep the chief and curator accounts in the same JSON array. A leader can submit treasury withdrawal records with nickname, Static ID, amount, reason, and date, and sees records only for their assigned faction. The chief curator can review all factions’ withdrawals. Records are stored in `/data/funds-reports.json` when `CRIME_DATA_DIR=/data` and the Railway volume is mounted there.
+When `CRIME_ADMIN_USERS` is set, it replaces the single-account `CRIME_ADMIN_USER` and `CRIME_ADMIN_PASSWORD` login, so keep the chief and curator accounts in the same JSON array. A leader can edit only event applications for their assigned faction. The server checks the faction before saving. A leader can submit treasury withdrawal records with nickname, Static ID, amount, reason, and date, and sees records only for their assigned faction. The chief curator can review all factions’ withdrawals. Records are stored in `/data/funds-reports.json` when `CRIME_DATA_DIR=/data` and the Railway volume is mounted there.
 
 ## Publish on Railway
 

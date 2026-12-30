@@ -301,7 +301,8 @@ const server = http.createServer(async (req, res) => {
         writeFundsReports(reports);
         return sendJson(res, 201, report);
       }
-      if (!['chief', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
+      const leaderEdit = req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/edit');
+      if (!['chief', 'curator'].includes(adminSession.role) && !(leaderEdit && adminSession.role === 'leader')) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
       const chiefOnly = (req.method === 'POST' && url.pathname === '/api/admin/import') || (req.method === 'PUT' && url.pathname === '/api/admin/settings') || (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) || (req.method === 'DELETE' && url.pathname.startsWith('/api/events/'));
       if (chiefOnly && adminSession.role !== 'chief') return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
       if (req.method === 'POST' && url.pathname === '/api/admin/import') {
@@ -334,6 +335,20 @@ const server = http.createServer(async (req, res) => {
         event.reviewNote = status === 'rejected' ? clean(body.reviewNote, 500) : '';
         writeEvents(events);
         if (previousStatus !== status) addStatusNotification(event);
+        return sendJson(res, 200, event);
+      }
+      if (leaderEdit) {
+        const id = decodeURIComponent(url.pathname.slice('/api/events/'.length, -'/edit'.length));
+        const events = readEvents();
+        const event = events.find(item => item.id === id);
+        if (!event) return sendJson(res, 404, { error: 'Заявку не знайдено.' });
+        const ownerFaction = clean(event.initiator || event.org || event.details?.fromFaction, 100);
+        if (adminSession.role !== 'leader' || ownerFaction !== adminSession.faction) return sendJson(res, 403, { error: 'Можна редагувати лише заявки своєї фракції.' });
+        const body = await readBody(req);
+        const updated = normalizeNew({ type: event.type, details: body.details, ownerId: event.ownerId });
+        if (updated.initiator !== adminSession.faction) return sendJson(res, 403, { error: 'Фракцію ініціатора змінювати не можна.' });
+        Object.assign(event, updated, { id: event.id, submittedAt: event.submittedAt, ownerId: event.ownerId, status: event.status, reviewNote: event.reviewNote, transferred: event.transferred });
+        writeEvents(events);
         return sendJson(res, 200, event);
       }
       if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) {
