@@ -17,9 +17,9 @@ const sessionDuration = 8 * 60 * 60 * 1000;
 const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
 const staffSlots = [
   { id: 'crime-chief', role: 'Головний куратор CRIME' },
-  { id: 'crime-curator-1', role: 'Куратор CRIME 1' },
-  { id: 'crime-curator-2', role: 'Куратор CRIME 2' },
-  { id: 'crime-curator-3', role: 'Куратор CRIME 3' }
+  { id: 'crime-curator-1', role: 'Куратор CRIME' },
+  { id: 'crime-curator-2', role: 'Куратор CRIME' },
+  { id: 'crime-curator-3', role: 'Куратор CRIME' }
 ];
 const defaultSettings = {
   factions: ['The Families', 'The Ballas Gang', 'Northside Vagos', 'Marabunta Grande', 'The Bloods Gang'],
@@ -63,7 +63,7 @@ function readSettings() {
     const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200) })).filter(item => item.faction && item.faction !== 'MG-13');
     const activeFactions = factions.length ? factions : defaultSettings.factions;
     const savedStaff = Array.isArray(value.staff) ? value.staff : [];
-    const staff = staffSlots.map(slot => { const item = savedStaff.find(entry => entry.id === slot.id) || {}; const faction = clean(item.faction, 80); return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), faction: activeFactions.includes(faction) ? faction : '', discord: clean(item.discord, 200) }; });
+    const staff = staffSlots.map(slot => { const item = savedStaff.find(entry => entry.id === slot.id) || {}; const rawFactions = Array.isArray(item.factions) ? item.factions : (item.faction ? [item.faction] : []); const factions = slot.id === 'crime-chief' ? [] : [...new Set(rawFactions.map(name => clean(name, 80)).filter(name => activeFactions.includes(name)))]; return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), factions, discord: clean(item.discord, 200) }; });
     return { factions: activeFactions, weapons: weapons.length ? weapons : defaultSettings.weapons, leaders, staff };
   } catch {
     return defaultSettings;
@@ -75,7 +75,7 @@ function writeSettings(value) {
     factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(item => item && item !== 'MG-13'))].slice(0, 50),
     weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
     leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200) })).filter(item => item.faction && item.faction !== 'MG-13'),
-    staff: staffSlots.map(slot => { const item = (Array.isArray(value.staff) ? value.staff : []).find(entry => entry.id === slot.id) || {}; const faction = clean(item.faction, 80); return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), faction: value.factions?.includes(faction) && faction !== 'MG-13' ? faction : '', discord: clean(item.discord, 200) }; })
+    staff: staffSlots.map(slot => { const item = (Array.isArray(value.staff) ? value.staff : []).find(entry => entry.id === slot.id) || {}; const rawFactions = Array.isArray(item.factions) ? item.factions : (item.faction ? [item.faction] : []); const factions = slot.id === 'crime-chief' ? [] : [...new Set(rawFactions.map(name => clean(name, 80)).filter(name => Array.isArray(value.factions) && value.factions.includes(name) && name !== 'MG-13'))]; return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), factions, discord: clean(item.discord, 200) }; })
   };
   if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
