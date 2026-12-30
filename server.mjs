@@ -54,7 +54,7 @@ function readSettings() {
     const list = input => [...new Set((Array.isArray(input) ? input : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50);
     const factions = list(value.factions);
     const weapons = list(value.weapons);
-    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), name: clean(item.name, 120), staticId: clean(item.staticId, 80), contact: clean(item.contact, 200) })).filter(item => item.faction && item.name);
+    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction);
     return { factions: factions.length ? factions : defaultSettings.factions, weapons: weapons.length ? weapons : defaultSettings.weapons, leaders };
   } catch {
     return defaultSettings;
@@ -65,7 +65,7 @@ function writeSettings(value) {
   const settings = {
     factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
     weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
-    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), name: clean(item.name, 120), staticId: clean(item.staticId, 80), contact: clean(item.contact, 200) })).filter(item => item.faction && item.name)
+    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20) })).filter(item => item.faction)
   };
   if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
