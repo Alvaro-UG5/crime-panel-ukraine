@@ -16,6 +16,19 @@ The first admin sign-in imports saved applications from this browser into the se
 
 This setup listens on localhost, so it works on this PC. Sharing admin access over the internet needs a hosted server and HTTPS; do not expose the local server directly to the internet.
 
+## Leader accounts and money reports
+
+Add leader logins in the `CRIME_ADMIN_USERS` environment variable as objects with a unique `username`, a unique password of at least 12 characters, `role` set to `leader`, and `faction` set to one of `The Families`, `The Ballas Gang`, `Northside Vagos`, `Marabunta Grande`, or `The Bloods Gang`. Example shape:
+
+```json
+[
+  {"username":"ChiefName","password":"use-a-unique-password-12-chars-min","role":"chief"},
+  {"username":"FamiliesLeader","password":"use-another-unique-password","role":"leader","faction":"The Families"}
+]
+```
+
+When `CRIME_ADMIN_USERS` is set, it replaces the single-account `CRIME_ADMIN_USER` and `CRIME_ADMIN_PASSWORD` login, so keep the chief and curator accounts in the same JSON array. A leader sees and submits money reports only for their assigned faction. The chief curator can review reports from every faction. Reports are stored in `/data/funds-reports.json` when `CRIME_DATA_DIR=/data` and the Railway volume is mounted there.
+
 ## Publish on Railway
 
 The project includes `package.json` and `railway.json` for a Railway deploy.
@@ -26,7 +39,7 @@ The project includes `package.json` and `railway.json` for a Railway deploy.
 4. Add these service variables in Railway:
    - `CRIME_ADMIN_USER` = `Alvaro`
    - `CRIME_ADMIN_PASSWORD` = your unique password (at least 12 characters)
-   - Optional: `CRIME_ADMIN_USERS` = a JSON array of admin accounts, each with `username`, `password` (at least 12 characters), and `role` (`chief` or `curator`). Example: `[{"username":"Alvaro","password":"your-first-password-12-chars-min","role":"chief"},{"username":"Curator1","password":"your-second-password-12-chars-min","role":"curator"}]`. If set, this variable replaces the single `CRIME_ADMIN_USER` / `CRIME_ADMIN_PASSWORD` login. The chief can manage settings, leaders, the admin roster, delete requests, and mark territory transfers. Curators can review rollback requests and set approved or rejected status with a reason.
+   - Optional: `CRIME_ADMIN_USERS` = a JSON array of accounts with `username`, unique `password` (at least 12 characters), and `role` (`chief`, `curator`, or `leader`). Leader accounts also need `faction`, for example `"faction":"The Families"`. If set, this variable replaces the single `CRIME_ADMIN_USER` / `CRIME_ADMIN_PASSWORD` login, so include the chief and curators in the same array. The chief can manage settings, leaders, the admin roster, delete requests, mark territory transfers, and review every money report. Curators can review rollback requests. Leaders can submit and see money reports for their assigned faction only.
    - `CRIME_DATA_DIR` = `/data`
 5. Generate a public domain for the service. Railway supplies HTTPS for the generated domain.
 

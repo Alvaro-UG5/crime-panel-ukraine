@@ -9,6 +9,7 @@ const dataDir = process.env.CRIME_DATA_DIR || path.join(root, 'data');
 const dataFile = path.join(dataDir, 'events.json');
 const settingsFile = path.join(dataDir, 'settings.json');
 const notificationsFile = path.join(dataDir, 'notifications.json');
+const fundsReportsFile = path.join(dataDir, 'funds-reports.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const legacyAdminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
@@ -18,13 +19,13 @@ if (process.env.CRIME_ADMIN_USERS) {
   try {
     const parsed = JSON.parse(process.env.CRIME_ADMIN_USERS);
     if (!Array.isArray(parsed)) throw new Error('CRIME_ADMIN_USERS must be a JSON array.');
-    adminCredentials = parsed.map(item => { const username = String(item.username || '').trim(); return { username, password: String(item.password || ''), role: item.role || (username === legacyAdminUser ? 'chief' : 'curator') }; });
+    adminCredentials = parsed.map(item => { const username = String(item.username || '').trim(); return { username, password: String(item.password || ''), role: item.role || (username === legacyAdminUser ? 'chief' : 'curator'), faction: String(item.faction || '').trim() }; });
   } catch (error) {
     console.error(`Invalid CRIME_ADMIN_USERS: ${error.message}`);
     process.exit(1);
   }
 } else {
-  adminCredentials = [{ username: legacyAdminUser, password: legacyAdminPassword, role: 'chief' }];
+  adminCredentials = [{ username: legacyAdminUser, password: legacyAdminPassword, role: 'chief', faction: '' }];
 }
 const sessionDuration = 8 * 60 * 60 * 1000;
 const allowedTypes = new Set(['Захоплення території', 'Напад на ФЗ', 'Перекриття поставок', 'Саботаж дамби', 'Заявки на відкат територій Гетто']);
@@ -41,19 +42,29 @@ const defaultSettings = {
 const sessions = new Map();
 
 const normalizedAdminNames = adminCredentials.map(item => item.username.toLowerCase());
-if (!adminCredentials.length || adminCredentials.some(item => !item.username || item.password.length < 12 || !['chief', 'curator'].includes(item.role)) || new Set(normalizedAdminNames).size !== normalizedAdminNames.length) {
+if (!adminCredentials.length || adminCredentials.some(item => !item.username || item.password.length < 12 || !['chief', 'curator', 'leader'].includes(item.role) || (item.role === 'leader' && !defaultSettings.factions.includes(item.faction))) || new Set(normalizedAdminNames).size !== normalizedAdminNames.length) {
   console.error('Configure one or more unique admin usernames and passwords of at least 12 characters.');
   process.exit(1);
 }
 const adminAccounts = adminCredentials.map(item => {
   const salt = crypto.randomBytes(16);
-  return { username: item.username, role: item.role, salt, passwordHash: crypto.scryptSync(item.password, salt, 64) };
+  return { username: item.username, role: item.role, faction: item.faction, salt, passwordHash: crypto.scryptSync(item.password, salt, 64) };
 });
 adminCredentials = []; 
 fs.mkdirSync(dataDir, { recursive: true });
 if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
 if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify({ ...defaultSettings, leaders: [] }, null, 2)}\n`, 'utf8');
 if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]\n', 'utf8');
+if (!fs.existsSync(fundsReportsFile)) fs.writeFileSync(fundsReportsFile, '[]\n', 'utf8');
+
+function readFundsReports() {
+  try { const value = JSON.parse(fs.readFileSync(fundsReportsFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
+}
+function writeFundsReports(items) {
+  const temp = `${fundsReportsFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, fundsReportsFile);
+}
 
 function readEvents() {
   try {
@@ -237,6 +248,12 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
     if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
+    if (req.method === 'GET' && url.pathname === '/api/funds-reports') {
+      const session = getAdminSession(req);
+      if (!session || !['chief', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду звітів увійди як лідер або адміністратор.' });
+      const reports = readFundsReports();
+      return sendJson(res, 200, session.role === 'chief' ? reports : reports.filter(item => item.faction === session.faction));
+    }
     if (req.method === 'GET' && url.pathname === '/api/notifications') {
       const ownerId = clean(url.searchParams.get('ownerId'), 80);
       if (!/^[a-zA-Z0-9-]{8,80}$/.test(ownerId)) return sendJson(res, 200, []);
@@ -251,7 +268,7 @@ const server = http.createServer(async (req, res) => {
         writeEvents(events);
         return sendJson(res, 201, event);
       }
-      if (req.method === 'GET' && url.pathname === '/api/admin/session') { const session = getAdminSession(req); return sendJson(res, 200, { authenticated: Boolean(session), username: session?.username || '', role: session?.role || '' }); }
+      if (req.method === 'GET' && url.pathname === '/api/admin/session') { const session = getAdminSession(req); return sendJson(res, 200, { authenticated: Boolean(session), username: session?.username || '', role: session?.role || '', faction: session?.faction || '' }); }
       if (req.method === 'POST' && url.pathname === '/api/admin/login') {
         const body = await readBody(req);
         const account = adminAccounts.find(item => item.username === String(body.username || ''));
@@ -259,9 +276,9 @@ const server = http.createServer(async (req, res) => {
         const given = crypto.scryptSync(String(body.password || ''), account.salt, 64);
         if (!crypto.timingSafeEqual(given, account.passwordHash)) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
         const token = crypto.randomBytes(32).toString('hex');
-        sessions.set(token, { expiresAt: Date.now() + sessionDuration, username: account.username, role: account.role });
+        sessions.set(token, { expiresAt: Date.now() + sessionDuration, username: account.username, role: account.role, faction: account.faction || '' });
         const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-        return sendJson(res, 200, { authenticated: true, username: account.username, role: account.role }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
+        return sendJson(res, 200, { authenticated: true, username: account.username, role: account.role, faction: account.faction || '' }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
         const token = parseCookies(req.headers.cookie).crime_admin;
@@ -270,6 +287,20 @@ const server = http.createServer(async (req, res) => {
       }
       const adminSession = getAdminSession(req);
       if (!adminSession) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      if (req.method === 'POST' && url.pathname === '/api/funds-reports') {
+        if (adminSession.role !== 'leader' || !adminSession.faction) return sendJson(res, 403, { error: 'Звіт може подати лише лідер із призначеною фракцією.' });
+        const body = await readBody(req);
+        const periodStart = clean(body.periodStart, 10), periodEnd = clean(body.periodEnd, 10);
+        const openingBalance = Number(body.openingBalance), income = Number(body.income), expenses = Number(body.expenses);
+        const closingBalance = openingBalance + income - expenses;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(periodStart) || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd) || periodEnd < periodStart || [openingBalance, income, expenses].some(value => !Number.isFinite(value) || value < 0)) return sendJson(res, 400, { error: 'Перевір період і суми звіту.' });
+        const reports = readFundsReports();
+        const report = { id: `FR-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 999)}`, faction: adminSession.faction, submittedBy: adminSession.username, periodStart, periodEnd, openingBalance, income, expenses, closingBalance, notes: clean(body.notes, 2000), submittedAt: new Date().toISOString() };
+        reports.unshift(report);
+        writeFundsReports(reports);
+        return sendJson(res, 201, report);
+      }
+      if (!['chief', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
       const chiefOnly = (req.method === 'POST' && url.pathname === '/api/admin/import') || (req.method === 'PUT' && url.pathname === '/api/admin/settings') || (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) || (req.method === 'DELETE' && url.pathname.startsWith('/api/events/'));
       if (chiefOnly && adminSession.role !== 'chief') return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
       if (req.method === 'POST' && url.pathname === '/api/admin/import') {
