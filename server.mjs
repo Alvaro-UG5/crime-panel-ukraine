@@ -82,6 +82,33 @@ function writeCuratorInfo(value) {
   fs.renameSync(temp, curatorInfoFile);
 }
 
+function syncRecoveredTerritory(event, actor = 'Куратор CRIME') {
+  const info = readCuratorInfo();
+  const existing = info.territories.find(item => item.sourceEventId === event.id);
+  const details = event.details || {};
+  const territoryNumber = Number(event.territoryNumber || details.territoryNumber);
+  const fromFaction = clean(details.fromFaction, 80);
+  const toFaction = clean(details.toFaction, 80);
+  const validFaction = readSettings().factions.includes(toFaction) ? toFaction : fromFaction;
+  const shouldPublish = event.type === 'Заявки на відкат територій Гетто' && event.status === 'approved' && event.transferred === true && Number.isInteger(territoryNumber) && territoryNumber >= 1 && territoryNumber <= 100 && readSettings().factions.includes(validFaction);
+  if (!shouldPublish) {
+    if (existing) writeCuratorInfo({ ...info, territories: info.territories.filter(item => item.sourceEventId !== event.id) });
+    return;
+  }
+  const item = {
+    ...(existing || {}),
+    id: existing?.id || crypto.randomUUID(), sourceEventId: event.id, territoryNumber,
+    faction: validFaction,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(String(event.date || '')) ? event.date : new Date().toISOString().slice(0, 10),
+    note: `Передано від ${fromFaction || '—'} до ${toFaction || validFaction}. Заявка ${event.id}.${details.reason ? ` Причина: ${clean(details.reason, 500)}` : ''}`,
+    author: actor || existing?.author || 'Куратор CRIME',
+    createdAt: existing?.createdAt || new Date().toISOString()
+  };
+  if (existing) info.territories = info.territories.map(record => record.sourceEventId === event.id ? item : record);
+  else info.territories.unshift(item);
+  writeCuratorInfo(info);
+}
+
 function readFundsReports() {
   try { const value = JSON.parse(fs.readFileSync(fundsReportsFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
 }
@@ -452,6 +479,7 @@ const server = http.createServer(async (req, res) => {
         event.status = status;
         event.reviewNote = status === 'rejected' ? clean(body.reviewNote, 500) : '';
         writeEvents(events);
+        syncRecoveredTerritory(event, adminSession.username);
         if (previousStatus !== status) addStatusNotification(event);
         return sendJson(res, 200, event);
       }
@@ -467,6 +495,7 @@ const server = http.createServer(async (req, res) => {
         if (updated.initiator !== adminSession.faction) return sendJson(res, 403, { error: 'Фракцію ініціатора змінювати не можна.' });
         Object.assign(event, updated, { id: event.id, submittedAt: event.submittedAt, ownerId: event.ownerId, status: event.status, reviewNote: event.reviewNote, transferred: event.transferred });
         writeEvents(events);
+        syncRecoveredTerritory(event, adminSession.username);
         return sendJson(res, 200, event);
       }
       if (leaderTaskComplete) {
@@ -492,14 +521,17 @@ const server = http.createServer(async (req, res) => {
         if (body.transferred === true && event.status !== 'approved') return sendJson(res, 400, { error: 'Спочатку схвали заявку.' });
         event.transferred = body.transferred === true;
         writeEvents(events);
+        syncRecoveredTerritory(event, adminSession.username);
         return sendJson(res, 200, event);
       }
       if (req.method === 'DELETE' && url.pathname.startsWith('/api/events/')) {
         const id = decodeURIComponent(url.pathname.slice('/api/events/'.length));
         const events = readEvents();
+        const removed = events.find(event => event.id === id);
         const next = events.filter(event => event.id !== id);
         if (next.length === events.length) return sendJson(res, 404, { error: 'Заявку не знайдено.' });
         writeEvents(next);
+        if (removed?.type === 'Заявки на відкат територій Гетто') syncRecoveredTerritory({ ...removed, status: 'deleted', transferred: false });
         return sendJson(res, 200, { events: next });
       }
       return sendJson(res, 404, { error: 'API endpoint not found.' });
