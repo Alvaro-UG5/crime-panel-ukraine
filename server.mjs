@@ -10,6 +10,7 @@ const dataFile = path.join(dataDir, 'events.json');
 const settingsFile = path.join(dataDir, 'settings.json');
 const notificationsFile = path.join(dataDir, 'notifications.json');
 const fundsReportsFile = path.join(dataDir, 'funds-reports.json');
+const curatorInfoFile = path.join(dataDir, 'curator-info.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const legacyAdminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
@@ -42,7 +43,7 @@ const defaultSettings = {
 const sessions = new Map();
 
 const normalizedAdminNames = adminCredentials.map(item => item.username.toLowerCase());
-if (!adminCredentials.length || adminCredentials.some(item => !item.username || item.password.length < 12 || !['chief', 'curator', 'leader'].includes(item.role) || (item.role === 'leader' && !defaultSettings.factions.includes(item.faction))) || new Set(normalizedAdminNames).size !== normalizedAdminNames.length) {
+if (!adminCredentials.length || adminCredentials.some(item => !item.username || item.password.length < 12 || !['chief', 'headadmin', 'curator', 'leader'].includes(item.role) || (item.role === 'leader' && !defaultSettings.factions.includes(item.faction))) || new Set(normalizedAdminNames).size !== normalizedAdminNames.length) {
   console.error('Configure one or more unique admin usernames and passwords of at least 12 characters.');
   process.exit(1);
 }
@@ -56,6 +57,19 @@ if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, '[]\n', 'utf8');
 if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringify({ ...defaultSettings, leaders: [] }, null, 2)}\n`, 'utf8');
 if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]\n', 'utf8');
 if (!fs.existsSync(fundsReportsFile)) fs.writeFileSync(fundsReportsFile, '[]\n', 'utf8');
+if (!fs.existsSync(curatorInfoFile)) fs.writeFileSync(curatorInfoFile, '{"announcements":[],"territories":[]}\n', 'utf8');
+
+function readCuratorInfo() {
+  try {
+    const value = JSON.parse(fs.readFileSync(curatorInfoFile, 'utf8'));
+    return { announcements: Array.isArray(value.announcements) ? value.announcements : [], territories: Array.isArray(value.territories) ? value.territories : [] };
+  } catch { return { announcements: [], territories: [] }; }
+}
+function writeCuratorInfo(value) {
+  const temp = `${curatorInfoFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, curatorInfoFile);
+}
 
 function readFundsReports() {
   try { const value = JSON.parse(fs.readFileSync(fundsReportsFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
@@ -248,9 +262,10 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
     if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
+    if (req.method === 'GET' && url.pathname === '/api/curator-info') return sendJson(res, 200, readCuratorInfo());
     if (req.method === 'GET' && url.pathname === '/api/funds-reports') {
       const session = getAdminSession(req);
-      if (!session || !['chief', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду журналу увійди як ГК, куратор або лідер.' });
+      if (!session || !['chief', 'headadmin', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду журналу увійди як ГК, куратор або лідер.' });
       const reports = readFundsReports();
       const withdrawals = reports.filter(item => item.kind === 'treasury-withdrawal');
       if (session.role === 'leader') return sendJson(res, 200, withdrawals.filter(item => item.faction === session.faction));
@@ -290,6 +305,39 @@ const server = http.createServer(async (req, res) => {
       }
       const adminSession = getAdminSession(req);
       if (!adminSession) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      if (req.method === 'POST' && url.pathname === '/api/curator-info/announcements') {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Оголошення можуть публікувати лише ГК і куратори.' });
+        const body = await readBody(req);
+        const title = clean(body.title, 160), text = clean(body.text, 4000);
+        if (!title || !text) return sendJson(res, 400, { error: 'Вкажи заголовок і текст оголошення.' });
+        const info = readCuratorInfo();
+        const item = { id: crypto.randomUUID(), title, text, author: adminSession.username, createdAt: new Date().toISOString() };
+        info.announcements.unshift(item);
+        writeCuratorInfo(info);
+        return sendJson(res, 201, item);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/curator-info/territories') {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Відкачені території можуть додавати лише ГК і куратори.' });
+        const body = await readBody(req);
+        const territoryNumber = Number(body.territoryNumber), faction = clean(body.faction, 80), date = clean(body.date, 10), note = clean(body.note, 1000);
+        if (!Number.isInteger(territoryNumber) || territoryNumber < 1 || territoryNumber > 100 || !readSettings().factions.includes(faction) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendJson(res, 400, { error: 'Перевір номер території, фракцію та дату.' });
+        const info = readCuratorInfo();
+        const item = { id: crypto.randomUUID(), territoryNumber, faction, date, note, author: adminSession.username, createdAt: new Date().toISOString() };
+        info.territories.unshift(item);
+        writeCuratorInfo(info);
+        return sendJson(res, 201, item);
+      }
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/curator-info/')) {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Видаляти ці записи можуть лише ГК і куратори.' });
+        const parts = url.pathname.split('/').filter(Boolean);
+        const group = parts.at(-2), id = parts.at(-1);
+        if (!['announcements', 'territories'].includes(group)) return sendJson(res, 404, { error: 'Запис не знайдено.' });
+        const info = readCuratorInfo(), list = info[group], next = list.filter(item => item.id !== id);
+        if (next.length === list.length) return sendJson(res, 404, { error: 'Запис не знайдено.' });
+        info[group] = next;
+        writeCuratorInfo(info);
+        return sendJson(res, 200, info);
+      }
       if (req.method === 'POST' && url.pathname === '/api/funds-reports') {
         if (adminSession.role !== 'leader' || !adminSession.faction) return sendJson(res, 403, { error: 'Звіт може подати лише лідер із призначеною фракцією.' });
         const body = await readBody(req);
@@ -302,9 +350,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 201, report);
       }
       const leaderEdit = req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/edit');
-      if (!['chief', 'curator'].includes(adminSession.role) && !(leaderEdit && adminSession.role === 'leader')) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
+      if (!['chief', 'headadmin', 'curator'].includes(adminSession.role) && !(leaderEdit && adminSession.role === 'leader')) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
       const chiefOnly = (req.method === 'POST' && url.pathname === '/api/admin/import') || (req.method === 'PUT' && url.pathname === '/api/admin/settings') || (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) || (req.method === 'DELETE' && url.pathname.startsWith('/api/events/'));
-      if (chiefOnly && adminSession.role !== 'chief') return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
+      if (chiefOnly && !['chief', 'headadmin'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
       if (req.method === 'POST' && url.pathname === '/api/admin/import') {
         const body = await readBody(req);
         const events = readEvents();
