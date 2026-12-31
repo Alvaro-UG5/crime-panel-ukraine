@@ -354,6 +354,26 @@ const server = http.createServer(async (req, res) => {
         tasks.unshift(task); writeLeaderTasks(tasks);
         return sendJson(res, 201, task);
       }
+      if ((req.method === 'PUT' || req.method === 'DELETE') && url.pathname.startsWith('/api/leader-tasks/')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/leader-tasks/'.length));
+        const tasks = readLeaderTasks(), index = tasks.findIndex(item => item.id === id);
+        if (index < 0) return sendJson(res, 404, { error: 'Завдання не знайдено.' });
+        const task = tasks[index], completed = task.status === 'completed';
+        if (completed && !['chief', 'headadmin'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Виконане завдання може змінити або видалити лише ГК.' });
+        if (!completed && !['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Редагувати завдання може лише адміністрація.' });
+        if (req.method === 'DELETE') {
+          if (completed) setLeaderPoints(task.faction, (readSettings().leaders.find(item => item.faction === task.faction)?.points || 0) - task.points);
+          tasks.splice(index, 1); writeLeaderTasks(tasks);
+          return sendJson(res, 200, { deleted: true, id });
+        }
+        const body = await readBody(req), title = clean(body.title, 160), description = clean(body.description, 1000), faction = clean(body.faction, 80), points = Number(body.points), weekStart = clean(body.weekStart, 10), dueDate = clean(body.dueDate, 10);
+        if (!title || !readSettings().factions.includes(faction) || !Number.isInteger(points) || points < 1 || points > 1000 || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || dueDate < weekStart) return sendJson(res, 400, { error: 'Перевір назву, фракцію, бали й дати завдання.' });
+        if (completed && faction !== task.faction) return sendJson(res, 400, { error: 'У виконаному завданні не можна змінити фракцію.' });
+        if (completed && points !== task.points) setLeaderPoints(task.faction, (readSettings().leaders.find(item => item.faction === task.faction)?.points || 0) + points - task.points);
+        Object.assign(task, { title, description, faction, points, weekStart, dueDate, updatedBy: adminSession.username, updatedAt: new Date().toISOString() });
+        writeLeaderTasks(tasks);
+        return sendJson(res, 200, task);
+      }
       if (req.method === 'POST' && url.pathname === '/api/curator-info/announcements') {
         if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Оголошення можуть публікувати лише ГК і куратори.' });
         const body = await readBody(req);
