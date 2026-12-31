@@ -11,6 +11,7 @@ const settingsFile = path.join(dataDir, 'settings.json');
 const notificationsFile = path.join(dataDir, 'notifications.json');
 const fundsReportsFile = path.join(dataDir, 'funds-reports.json');
 const curatorInfoFile = path.join(dataDir, 'curator-info.json');
+const leaderTasksFile = path.join(dataDir, 'leader-tasks.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const legacyAdminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
@@ -58,6 +59,16 @@ if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, `${JSON.stringi
 if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]\n', 'utf8');
 if (!fs.existsSync(fundsReportsFile)) fs.writeFileSync(fundsReportsFile, '[]\n', 'utf8');
 if (!fs.existsSync(curatorInfoFile)) fs.writeFileSync(curatorInfoFile, '{"announcements":[],"territories":[]}\n', 'utf8');
+if (!fs.existsSync(leaderTasksFile)) fs.writeFileSync(leaderTasksFile, '[]\n', 'utf8');
+
+function readLeaderTasks() {
+  try { const value = JSON.parse(fs.readFileSync(leaderTasksFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
+}
+function writeLeaderTasks(value) {
+  const temp = `${leaderTasksFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, leaderTasksFile);
+}
 
 function readCuratorInfo() {
   try {
@@ -101,7 +112,7 @@ function readSettings() {
     const list = input => [...new Set((Array.isArray(input) ? input : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50);
     const factions = list(value.factions).filter(name => name !== 'MG-13');
     const weapons = list(value.weapons);
-    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200) })).filter(item => item.faction && item.faction !== 'MG-13');
+    const leaders = (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200), points: Number.isFinite(Number(item.points)) ? Number(item.points) : 0 })).filter(item => item.faction && item.faction !== 'MG-13');
     const activeFactions = factions.length ? factions : defaultSettings.factions;
     const savedStaff = Array.isArray(value.staff) ? value.staff : [];
     const staff = staffSlots.map(slot => { const item = savedStaff.find(entry => entry.id === slot.id) || {}; const rawFactions = Array.isArray(item.factions) ? item.factions : (item.faction ? [item.faction] : []); const factions = slot.id === 'crime-chief' ? [] : [...new Set(rawFactions.map(name => clean(name, 80)).filter(name => activeFactions.includes(name)))]; return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), factions, discord: clean(item.discord, 200) }; });
@@ -112,15 +123,29 @@ function readSettings() {
 }
 
 function writeSettings(value) {
+  const previousPoints = new Map(readSettings().leaders.map(item => [item.faction, item.points]));
   const settings = {
     factions: [...new Set((Array.isArray(value.factions) ? value.factions : []).map(item => clean(item, 80)).filter(item => item && item !== 'MG-13'))].slice(0, 50),
     weapons: [...new Set((Array.isArray(value.weapons) ? value.weapons : []).map(item => clean(item, 80)).filter(Boolean))].slice(0, 50),
-    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200) })).filter(item => item.faction && item.faction !== 'MG-13'),
+    leaders: (Array.isArray(value.leaders) ? value.leaders : []).slice(0, 100).map(item => ({ faction: clean(item.faction, 80), nickname: clean(item.nickname || item.name, 120), staticId: clean(item.staticId, 80), leaderTerm: clean(item.leaderTerm, 20), term: clean(item.term, 20), discord: clean(item.discord || item.contact, 200), points: Number.isFinite(Number(item.points)) ? Number(item.points) : (previousPoints.get(clean(item.faction, 80)) || 0) })).filter(item => item.faction && item.faction !== 'MG-13'),
     staff: staffSlots.map(slot => { const item = (Array.isArray(value.staff) ? value.staff : []).find(entry => entry.id === slot.id) || {}; const rawFactions = Array.isArray(item.factions) ? item.factions : (item.faction ? [item.faction] : []); const factions = slot.id === 'crime-chief' ? [] : [...new Set(rawFactions.map(name => clean(name, 80)).filter(name => Array.isArray(value.factions) && value.factions.includes(name) && name !== 'MG-13'))]; return { ...slot, name: clean(item.name, 120), staticId: clean(item.staticId, 80), factions, discord: clean(item.discord, 200) }; })
   };
   if (!settings.factions.length || !settings.weapons.length) throw new Error('У кожному списку має залишитися хоча б один варіант.');
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
   return settings;
+}
+
+function setLeaderPoints(faction, points) {
+  const settings = readSettings();
+  if (!settings.factions.includes(faction)) throw new Error('Фракцію не знайдено.');
+  let leader = settings.leaders.find(item => item.faction === faction);
+  if (!leader) {
+    leader = { faction, nickname: '', staticId: '', leaderTerm: '', term: '', discord: '', points: 0 };
+    settings.leaders.push(leader);
+  }
+  leader.points = points;
+  writeSettings(settings);
+  return leader;
 }
 
 function readNotifications() {
@@ -263,6 +288,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/events') return sendJson(res, 200, readEvents());
     if (req.method === 'GET' && url.pathname === '/api/settings') return sendJson(res, 200, readSettings());
     if (req.method === 'GET' && url.pathname === '/api/curator-info') return sendJson(res, 200, readCuratorInfo());
+    if (req.method === 'GET' && url.pathname === '/api/leader-tasks') {
+      const session = getAdminSession(req);
+      if (!session || !['chief', 'headadmin', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Увійди в лідерський або адміністративний акаунт.' });
+      const tasks = readLeaderTasks();
+      if (session.role === 'leader') return sendJson(res, 200, tasks.filter(item => item.faction === session.faction));
+      const selectedFaction = clean(url.searchParams.get('faction'), 80);
+      return sendJson(res, 200, selectedFaction ? tasks.filter(item => item.faction === selectedFaction) : tasks);
+    }
     if (req.method === 'GET' && url.pathname === '/api/funds-reports') {
       const session = getAdminSession(req);
       if (!session || !['chief', 'headadmin', 'curator', 'leader'].includes(session.role)) return sendJson(res, 401, { error: 'Для перегляду журналу увійди як ГК, куратор або лідер.' });
@@ -305,6 +338,22 @@ const server = http.createServer(async (req, res) => {
       }
       const adminSession = getAdminSession(req);
       if (!adminSession) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      if (req.method === 'PATCH' && url.pathname.startsWith('/api/leaders/') && url.pathname.endsWith('/points')) {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Бали може змінювати лише адміністрація.' });
+        const faction = decodeURIComponent(url.pathname.slice('/api/leaders/'.length, -'/points'.length));
+        const body = await readBody(req), points = Number(body.points);
+        if (!Number.isFinite(points) || points < -99999 || points > 99999) return sendJson(res, 400, { error: 'Вкажи коректну кількість балів.' });
+        try { const leader = setLeaderPoints(faction, points); return sendJson(res, 200, leader); } catch (error) { return sendJson(res, 404, { error: clean(error.message, 200) }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/leader-tasks') {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Тижневі завдання може призначати лише адміністрація.' });
+        const body = await readBody(req), title = clean(body.title, 160), description = clean(body.description, 1000), faction = clean(body.faction, 80), points = Number(body.points), weekStart = clean(body.weekStart, 10), dueDate = clean(body.dueDate, 10);
+        if (!title || !readSettings().factions.includes(faction) || !Number.isInteger(points) || points < 1 || points > 1000 || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || dueDate < weekStart) return sendJson(res, 400, { error: 'Перевір назву, фракцію, бали й дати завдання.' });
+        const tasks = readLeaderTasks();
+        const task = { id: crypto.randomUUID(), title, description, faction, points, weekStart, dueDate, status: 'assigned', createdBy: adminSession.username, createdAt: new Date().toISOString(), completedBy: '', completedAt: '', completionNote: '' };
+        tasks.unshift(task); writeLeaderTasks(tasks);
+        return sendJson(res, 201, task);
+      }
       if (req.method === 'POST' && url.pathname === '/api/curator-info/announcements') {
         if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Оголошення можуть публікувати лише ГК і куратори.' });
         const body = await readBody(req);
@@ -350,7 +399,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 201, report);
       }
       const leaderEdit = req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/edit');
-      if (!['chief', 'headadmin', 'curator'].includes(adminSession.role) && !(leaderEdit && adminSession.role === 'leader')) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
+      const leaderTaskComplete = req.method === 'PATCH' && url.pathname.startsWith('/api/leader-tasks/') && url.pathname.endsWith('/complete');
+      if (!['chief', 'headadmin', 'curator'].includes(adminSession.role) && !((leaderEdit || leaderTaskComplete) && adminSession.role === 'leader')) return sendJson(res, 403, { error: 'Ця дія недоступна для лідерського доступу.' });
       const chiefOnly = (req.method === 'POST' && url.pathname === '/api/admin/import') || (req.method === 'PUT' && url.pathname === '/api/admin/settings') || (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) || (req.method === 'DELETE' && url.pathname.startsWith('/api/events/'));
       if (chiefOnly && !['chief', 'headadmin'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Ця дія доступна лише головному куратору CRIME.' });
       if (req.method === 'POST' && url.pathname === '/api/admin/import') {
@@ -398,6 +448,20 @@ const server = http.createServer(async (req, res) => {
         Object.assign(event, updated, { id: event.id, submittedAt: event.submittedAt, ownerId: event.ownerId, status: event.status, reviewNote: event.reviewNote, transferred: event.transferred });
         writeEvents(events);
         return sendJson(res, 200, event);
+      }
+      if (leaderTaskComplete) {
+        if (adminSession.role !== 'leader') return sendJson(res, 403, { error: 'Відмічати виконання може лише лідер.' });
+        const id = decodeURIComponent(url.pathname.slice('/api/leader-tasks/'.length, -'/complete'.length));
+        const tasks = readLeaderTasks(), task = tasks.find(item => item.id === id);
+        if (!task) return sendJson(res, 404, { error: 'Завдання не знайдено.' });
+        if (task.faction !== adminSession.faction) return sendJson(res, 403, { error: 'Можна звітувати лише за завдання своєї фракції.' });
+        if (task.status !== 'completed') {
+          const body = await readBody(req);
+          task.status = 'completed'; task.completedBy = adminSession.username; task.completedAt = new Date().toISOString(); task.completionNote = clean(body.note, 2000);
+          setLeaderPoints(task.faction, (readSettings().leaders.find(item => item.faction === task.faction)?.points || 0) + task.points);
+          writeLeaderTasks(tasks);
+        }
+        return sendJson(res, 200, task);
       }
       if (req.method === 'PATCH' && url.pathname.startsWith('/api/events/') && url.pathname.endsWith('/transfer')) {
         const id = decodeURIComponent(url.pathname.slice('/api/events/'.length, -'/transfer'.length));
