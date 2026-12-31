@@ -12,6 +12,7 @@ const notificationsFile = path.join(dataDir, 'notifications.json');
 const fundsReportsFile = path.join(dataDir, 'funds-reports.json');
 const curatorInfoFile = path.join(dataDir, 'curator-info.json');
 const leaderTasksFile = path.join(dataDir, 'leader-tasks.json');
+const analyticsFile = path.join(dataDir, 'analytics.json');
 const host = process.env.CRIME_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || process.env.CRIME_PORT || 4173);
 const legacyAdminUser = process.env.CRIME_ADMIN_USER || 'Alvaro';
@@ -60,6 +61,29 @@ if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]\n
 if (!fs.existsSync(fundsReportsFile)) fs.writeFileSync(fundsReportsFile, '[]\n', 'utf8');
 if (!fs.existsSync(curatorInfoFile)) fs.writeFileSync(curatorInfoFile, '{"announcements":[],"territories":[]}\n', 'utf8');
 if (!fs.existsSync(leaderTasksFile)) fs.writeFileSync(leaderTasksFile, '[]\n', 'utf8');
+if (!fs.existsSync(analyticsFile)) fs.writeFileSync(analyticsFile, '{"pageViews":0,"visitors":{},"daily":{},"logins":0,"loginRoles":{},"accounts":{}}\n', 'utf8');
+
+function readAnalytics() {
+  try {
+    const value = JSON.parse(fs.readFileSync(analyticsFile, 'utf8'));
+    return { pageViews: Number(value.pageViews) || 0, visitors: value.visitors && typeof value.visitors === 'object' ? value.visitors : {}, daily: value.daily && typeof value.daily === 'object' ? value.daily : {}, logins: Number(value.logins) || 0, loginRoles: value.loginRoles && typeof value.loginRoles === 'object' ? value.loginRoles : {}, accounts: value.accounts && typeof value.accounts === 'object' ? value.accounts : {} };
+  } catch { return { pageViews: 0, visitors: {}, daily: {}, logins: 0, loginRoles: {}, accounts: {} }; }
+}
+function writeAnalytics(value) {
+  const temp = `${analyticsFile}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, analyticsFile);
+}
+function recordAnalyticsLogin(username, role) {
+  const stats = readAnalytics(), day = new Date().toISOString().slice(0, 10);
+  stats.logins += 1;
+  stats.loginRoles[role] = (Number(stats.loginRoles[role]) || 0) + 1;
+  const account = stats.accounts[username] || { role, logins: 0, firstLogin: new Date().toISOString() };
+  account.role = role; account.logins += 1; account.lastLogin = new Date().toISOString(); stats.accounts[username] = account;
+  if (!stats.daily[day]) stats.daily[day] = { visits: 0, uniqueVisitorIds: [], logins: 0 };
+  stats.daily[day].logins = (Number(stats.daily[day].logins) || 0) + 1;
+  writeAnalytics(stats);
+}
 
 function readLeaderTasks() {
   try { const value = JSON.parse(fs.readFileSync(leaderTasksFile, 'utf8')); return Array.isArray(value) ? value : []; } catch { return []; }
@@ -339,6 +363,20 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/')) {
       if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
+      if (req.method === 'POST' && url.pathname === '/api/analytics/visit') {
+        const cookies = parseCookies(req.headers.cookie);
+        let visitorId = /^[a-f0-9]{32}$/.test(cookies.crime_visitor || '') ? cookies.crime_visitor : '';
+        if (!visitorId) visitorId = crypto.randomBytes(16).toString('hex');
+        const stats = readAnalytics(), day = new Date().toISOString().slice(0, 10), now = new Date().toISOString();
+        const visitor = stats.visitors[visitorId] || { firstSeen: now, visits: 0 };
+        visitor.visits += 1; visitor.lastSeen = now; stats.visitors[visitorId] = visitor; stats.pageViews += 1;
+        if (!stats.daily[day]) stats.daily[day] = { visits: 0, uniqueVisitorIds: [], logins: 0 };
+        stats.daily[day].visits += 1;
+        if (!stats.daily[day].uniqueVisitorIds.includes(visitorId)) stats.daily[day].uniqueVisitorIds.push(visitorId);
+        writeAnalytics(stats);
+        const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+        return sendJson(res, 200, { recorded: true }, { 'set-cookie': `crime_visitor=${visitorId}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000${secure}` });
+      }
       if (req.method === 'POST' && url.pathname === '/api/events') {
         const event = normalizeNew(await readBody(req));
         const events = readEvents();
@@ -355,6 +393,7 @@ const server = http.createServer(async (req, res) => {
         if (!crypto.timingSafeEqual(given, account.passwordHash)) return sendJson(res, 401, { error: 'Неправильний логін або пароль.' });
         const token = crypto.randomBytes(32).toString('hex');
         sessions.set(token, { expiresAt: Date.now() + sessionDuration, username: account.username, role: account.role, faction: account.faction || '' });
+        recordAnalyticsLogin(account.username, account.role);
         const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
         return sendJson(res, 200, { authenticated: true, username: account.username, role: account.role, faction: account.faction || '' }, { 'set-cookie': `crime_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}` });
       }
@@ -365,6 +404,17 @@ const server = http.createServer(async (req, res) => {
       }
       const adminSession = getAdminSession(req);
       if (!adminSession) return sendJson(res, 401, { error: 'Потрібен адмін-вхід.' });
+      if (req.method === 'GET' && url.pathname === '/api/admin/analytics') {
+        if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Статистика доступна лише адміністрації.' });
+        const stats = readAnalytics(), today = new Date(), daily = [];
+        for (let offset = 13; offset >= 0; offset--) {
+          const date = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - offset)).toISOString().slice(0, 10);
+          const item = stats.daily[date] || { visits: 0, uniqueVisitorIds: [], logins: 0 };
+          daily.push({ date, visits: Number(item.visits) || 0, uniqueVisitors: Array.isArray(item.uniqueVisitorIds) ? item.uniqueVisitorIds.length : 0, logins: Number(item.logins) || 0 });
+        }
+        const events = readEvents(), eventCounts = Object.fromEntries([...new Set(events.map(item => item.type))].map(type => [type, events.filter(item => item.type === type).length]));
+        return sendJson(res, 200, { pageViews: stats.pageViews, uniqueVisitors: Object.keys(stats.visitors).length, logins: stats.logins, uniqueAdminAccounts: Object.keys(stats.accounts).length, loginRoles: stats.loginRoles, daily, applications: { total: events.length, byType: eventCounts } });
+      }
       if (req.method === 'PATCH' && url.pathname.startsWith('/api/leaders/') && url.pathname.endsWith('/points')) {
         if (!['chief', 'headadmin', 'curator'].includes(adminSession.role)) return sendJson(res, 403, { error: 'Бали може змінювати лише адміністрація.' });
         const faction = decodeURIComponent(url.pathname.slice('/api/leaders/'.length, -'/points'.length));
